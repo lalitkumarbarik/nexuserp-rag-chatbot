@@ -75,9 +75,8 @@ def _ensure_api_keys() -> tuple[str, str]:
     return openai_key, deepseek_key
 
 
-@st.cache_resource(show_spinner="Chunking 3-page ERP playbook and indexing FAISS...")
-def build_vectorstore() -> tuple[FAISS, list[Document]]:
-    """Split the 3-page ERP document into chunks and index them in FAISS."""
+def split_erp_documents() -> list[Document]:
+    """Split the hardcoded 3-page ERP playbook into indexed Document chunks."""
     raw_docs = get_erp_documents()
     splitter = RecursiveCharacterTextSplitter(
         chunk_size=CHUNK_SIZE,
@@ -87,6 +86,13 @@ def build_vectorstore() -> tuple[FAISS, list[Document]]:
     chunks = splitter.split_documents(raw_docs)
     for idx, chunk in enumerate(chunks, start=1):
         chunk.metadata["chunk_id"] = idx
+    return chunks
+
+
+@st.cache_resource(show_spinner="Chunking 3-page ERP playbook and indexing FAISS...")
+def build_vectorstore() -> tuple[FAISS, list[Document]]:
+    """Index the chunked 3-page ERP document in FAISS using OpenAI embeddings."""
+    chunks = split_erp_documents()
     embeddings = OpenAIEmbeddings(model=EMBEDDING_MODEL)
     vectorstore = FAISS.from_documents(chunks, embeddings)
     return vectorstore, chunks
@@ -262,11 +268,25 @@ def main() -> None:
         )
         st.stop()
 
-    vectorstore, chunks = build_vectorstore()
+    chunks = split_erp_documents()
+    vectorstore: FAISS | None = None
+    index_error: str | None = None
+    try:
+        vectorstore, chunks = build_vectorstore()
+    except Exception as exc:
+        index_error = str(exc)
 
     chat_tab, doc_tab = st.tabs(["💬 ERP RAG Chatbot", "📄 View 3-Page Document & Chunks"])
     with chat_tab:
-        render_chat_tab(vectorstore, top_k)
+        if index_error or vectorstore is None:
+            st.error(
+                "Could not build the FAISS index with `text-embedding-3-small`. "
+                "Please verify your `OPENAI_API_KEY` in `.env` (local) or **App settings → Secrets** (Streamlit Cloud), "
+                "then reboot/rerun the app.\n\n"
+                f"Details: `{index_error}`"
+            )
+        else:
+            render_chat_tab(vectorstore, top_k)
     with doc_tab:
         render_document_tab(chunks)
 
